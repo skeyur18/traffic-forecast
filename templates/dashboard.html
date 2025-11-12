@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>AI Traffic Forecast Assistant</title>
+  <style>
+    body {
+      background-color: #0d0d0d;
+      color: #e0e0e0;
+      font-family: 'Segoe UI', sans-serif;
+      text-align: center;
+      margin: 0;
+    }
+
+    h2 {
+      color: #00e5ff;
+      margin-top: 25px;
+    }
+
+    .container {
+      background: #1a1a1a;
+      display: inline-block;
+      padding: 20px;
+      margin-top: 20px;
+      border-radius: 15px;
+      box-shadow: 0 0 20px rgba(0, 255, 255, 0.15);
+      text-align: left;
+    }
+
+    input, button {
+      padding: 10px;
+      margin: 8px;
+      border-radius: 8px;
+      border: none;
+      font-size: 16px;
+    }
+
+    input {
+      width: 240px;
+      background: #2b2b2b;
+      color: #fff;
+    }
+
+    button {
+      background-color: #00bcd4;
+      color: white;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background-color: #0097a7;
+    }
+
+    #map {
+      height: 450px;
+      width: 85%;
+      margin: 25px auto;
+      border-radius: 10px;
+    }
+
+    .result {
+      margin-top: 20px;
+      font-size: 18px;
+      line-height: 1.6;
+    }
+
+    .safe { color: #00ff99; }
+    .unsafe { color: #ff6b6b; }
+
+    #time {
+      font-size: 20px;
+      color: #00e5ff;
+      margin-bottom: 10px;
+    }
+
+    .summary {
+      margin-top: 15px;
+      background: #1a1a1a;
+      display: inline-block;
+      padding: 15px 25px;
+      border-radius: 10px;
+      box-shadow: 0 0 10px rgba(0,255,255,0.2);
+      text-align: left;
+    }
+
+    .legend {
+      font-size: 14px;
+      color: #aaa;
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <h2>🚦 AI Traffic Forecast Assistant</h2>
+  <div id="time">🕒 Current Time: --:--</div>
+
+  <div class="container">
+    <label>Start:</label><br>
+    <input type="text" id="start" placeholder="Enter start location"><br>
+
+    <label>Destination:</label><br>
+    <input type="text" id="destination" placeholder="Enter destination"><br>
+
+    <label>Number of Stops:</label><br>
+    <input type="number" id="numStops" min="0" max="5" value="0" onchange="generateStops()"><br>
+
+    <div id="stopsContainer"></div>
+
+    <button onclick="findRoute()">Find Best Route</button>
+  </div>
+
+  <div id="map"></div>
+  <div class="result" id="result"></div>
+
+
+  <script>
+    // Live clock
+    function updateTime() {
+      const now = new Date();
+      const timeString = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      document.getElementById("time").innerText = "🕒 Current Time: " + timeString;
+    }
+    setInterval(updateTime, 1000);
+    updateTime();
+
+    let map, directionsService;
+    let renderers = [];
+
+    function initMap() {
+      map = new google.maps.Map(document.getElementById("map"), {
+        zoom: 12,
+        center: { lat: 28.6139, lng: 77.2090 },
+        styles: [
+          { elementType: "geometry", stylers: [{ color: "#242f3e" }] },
+          { elementType: "labels.text.stroke", stylers: [{ color: "#242f3e" }] },
+          { elementType: "labels.text.fill", stylers: [{ color: "#746855" }] },
+          { featureType: "water", elementType: "geometry", stylers: [{ color: "#17263c" }] }
+        ]
+      });
+      directionsService = new google.maps.DirectionsService();
+    }
+
+    // Dynamically generate stop input fields
+    function generateStops() {
+      const numStops = parseInt(document.getElementById("numStops").value);
+      const stopsContainer = document.getElementById("stopsContainer");
+      stopsContainer.innerHTML = "";
+      for (let i = 1; i <= numStops; i++) {
+        const input = document.createElement("input");
+        input.type = "text";
+        input.placeholder = `Enter Stop ${i}`;
+        input.id = `stop${i}`;
+        stopsContainer.appendChild(input);
+        stopsContainer.appendChild(document.createElement("br"));
+      }
+    }
+
+    async function findRoute() {
+      const start = document.getElementById("start").value;
+      const destination = document.getElementById("destination").value;
+      const numStops = parseInt(document.getElementById("numStops").value);
+
+      if (!start || !destination) {
+        alert("Please enter Start and Destination");
+        return;
+      }
+
+      const stops = [];
+      for (let i = 1; i <= numStops; i++) {
+        const stopValue = document.getElementById(`stop${i}`).value;
+        if (stopValue) stops.push({ location: stopValue, stopover: true });
+      }
+
+      // Get weather automatically
+      const weatherRes = await fetch("/weather", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ city: destination })
+      });
+      const weatherData = await weatherRes.json();
+      const raining = weatherData.raining;
+      const weatherDesc = weatherData.weather;
+
+      renderers.forEach(r => r.setMap(null));
+      renderers = [];
+
+      // Request with multiple stops
+      const routeReq = {
+        origin: start,
+        destination: destination,
+        waypoints: stops,
+        travelMode: google.maps.TravelMode.DRIVING,
+        provideRouteAlternatives: true,
+      };
+
+      directionsService.route(routeReq, async (response, status) => {
+        if (status === "OK") {
+          let bestIndex = 0, bestTime = Infinity;
+          response.routes.forEach((r, idx) => {
+            const renderer = new google.maps.DirectionsRenderer({
+              map: map,
+              directions: response,
+              routeIndex: idx,
+              polylineOptions: {
+                strokeColor: idx === 0 ? "#00FFFF" : "#666666",
+                strokeOpacity: idx === 0 ? 0.9 : 0.4,
+                strokeWeight: idx === 0 ? 6 : 4,
+              },
+            });
+            renderers.push(renderer);
+            const totalTime = r.legs.reduce((sum, l) => sum + l.duration.value, 0) / 60;
+            if (totalTime < bestTime) {
+              bestTime = totalTime;
+              bestIndex = idx;
+            }
+          });
+
+          renderers[bestIndex].setOptions({
+            polylineOptions: { strokeColor: "#00FF99", strokeOpacity: 1, strokeWeight: 7 },
+          });
+
+          const bestLegs = response.routes[bestIndex].legs;
+          let totalDist = 0, totalTime = 0;
+          let summaryHTML = `<div class="summary"><b>🛣️ Route Summary:</b><br>`;
+
+          bestLegs.forEach((leg, i) => {
+            const legDist = leg.distance.value / 1000;
+            const legTime = leg.duration.value / 60;
+            totalDist += legDist;
+            totalTime += legTime;
+            summaryHTML += `➡️ ${leg.start_address.split(",")[0]} → ${leg.end_address.split(",")[0]}: <b>${leg.duration.text}</b> (${legDist.toFixed(2)} km)<br>`;
+          });
+
+          summaryHTML += `<br><b>Total Distance:</b> ${totalDist.toFixed(2)} km<br>`;
+          summaryHTML += `<b>Total Time:</b> ${Math.round(totalTime)} mins</div>`;
+
+          // AI ETA
+          const predictRes = await fetch("/predict", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              raining: raining,
+              distance: totalDist,
+              hour: new Date().getHours(),
+              traffic_level: 2
+            }),
+          });
+          const predictData = await predictRes.json();
+          const predicted = predictData.predicted_time;
+
+          let safetyMsg = "";
+          if (raining && totalTime > 30) {
+            safetyMsg = "⚠️ It's raining and traffic may be heavy. Drive carefully!";
+          } else if (!raining && totalTime < 20) {
+            safetyMsg = "✅ Route looks clear and safe to travel.";
+          } else {
+            safetyMsg = "🚧 Some delays expected. Stay alert!";
+          }
+          const safetyClass = safetyMsg.includes("✅") ? "safe" : "unsafe";
+
+          document.getElementById("result").innerHTML = `
+            ${summaryHTML}
+            <br>🌦 Weather: <b>${weatherDesc}</b><br>
+            ⏱ Predicted ETA (AI): <b>${predicted} mins</b><br>
+            <div class="${safetyClass}">${safetyMsg}</div>
+            <div class="legend"><br>🟩 Fastest & Safest Route | ⚪ Other routes</div>
+          `;
+        } else {
+          alert("Route not found. Try again.");
+        }
+      });
+    }
+  </script>
+
+  <!-- Google Maps API -->
+  <script src="https://maps.googleapis.com/maps/api/js?key={{ google_api_key }}&libraries=places&callback=initMap"></script>
+</body>
+</html>
